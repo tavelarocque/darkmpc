@@ -26,6 +26,12 @@ plant-cheat-and = []
 plant-cheat-keep-own = []
 plant-cheat-triple = []
 plant-cheat-open-copy = []
+# A party that has seen two copies disagree keeps sending its summands (Party::poisoned).
+plant-no-poison = []
+# ... sends zeros instead of unpredictable words, which the corrupt party can match.
+plant-poison-zeros = []
+# A message of the wrong length is used as it came (Net::recv_next_len).
+plant-no-length-check = []
 # Planted gap: the 4b shuffle check is skipped (a tampering shuffle must then go unnoticed by everything else).
 plant-skip-shuffle-check = []
 # Planted leak: open the permutation unshuffled (results correct; only the leakage audit can catch it).

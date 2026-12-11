@@ -185,20 +185,41 @@ impl Net {
         }
     }
 
-    /// One round: send `msg` to the previous party, receive from the next.
-    /// (The resharing step of multiplication.)
+    /// One round: send `msg` to the previous party, receive a message of the
+    /// same length from the next. (The resharing step of multiplication.)
     pub fn to_prev_from_next(&mut self, msg: Vec<u64>) -> Vec<u64> {
         self.stats.rounds += 1;
+        let n = msg.len();
         self.send_prev(msg);
-        self.recv_next()
+        self.recv_next_len(n)
     }
 
-    /// One round: send `msg` to the next party, receive from the previous.
-    /// (Opening: each party forwards the summand its successor lacks.)
+    /// One round: send `msg` to the next party, receive a message of the
+    /// same length from the previous. (Opening: each party forwards the
+    /// summand its successor lacks.)
     pub fn to_next_from_prev(&mut self, msg: Vec<u64>) -> Vec<u64> {
         self.stats.rounds += 1;
+        let n = msg.len();
         self.send_next(msg);
-        self.recv_prev()
+        self.recv_prev_len(n)
+    }
+
+    /// [`Net::recv_next`] for a message that must have `n` words: a longer one
+    /// is cut and a shorter one padded with zeros. Every protocol step knows
+    /// from the public parameters how long each message it receives must be,
+    /// so this turns a message of the wrong length from a deviating party
+    /// into one of the right length with some wrong words, which the checks
+    /// already handle, instead of letting an honest party compute on a short
+    /// vector or panic (docs/design/malicious.md, "A cheater learning secrets
+    /// before the abort").
+    pub fn recv_next_len(&mut self, n: usize) -> Vec<u64> {
+        fit(self.recv_next(), n)
+    }
+
+    /// [`Net::recv_prev`] for a message that must have `n` words; see
+    /// [`Net::recv_next_len`].
+    pub fn recv_prev_len(&mut self, n: usize) -> Vec<u64> {
+        fit(self.recv_prev(), n)
     }
 
     /// One-way send to the next party (counts bytes, not rounds).
@@ -224,4 +245,12 @@ impl Net {
         self.record(&m);
         m
     }
+}
+
+/// `m` cut or padded with zeros to `n` words (see [`Net::recv_next_len`]).
+fn fit(mut m: Vec<u64>, n: usize) -> Vec<u64> {
+    if !cfg!(feature = "plant-no-length-check") {
+        m.resize(n, 0); // a planted bug skips this
+    }
+    m
 }

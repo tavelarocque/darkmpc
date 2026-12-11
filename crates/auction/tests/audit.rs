@@ -113,6 +113,82 @@ fn traffic_shape_is_independent_of_the_orders() {
     assert_same_shape(Batch::Two(S2_A), Batch::Two(S2_B), true, "stage 2 malicious");
 }
 
+/// The shape argument must also hold for a run with a deviating server, up
+/// to the abort (docs/design/malicious.md, "A cheater learning secrets
+/// before the abort"): a poisoned
+/// server sends filler of the original lengths, and nothing branches on a
+/// flag before an agreement round. So what every server receives in a
+/// cheating run must be a prefix of what it receives in an honest run, on a
+/// different batch of the same size. Party 1 deviates in four ways: a wrong
+/// copy in the product check, a wrong copy and then zeros (the two attacks
+/// of tests/verify.rs in darkmpc-mpc), a wrong copy of a shuffle check's
+/// coin seed, a tampered shuffle, and a message one word short (whose
+/// receiver's own record shows the short message, so only the cheater's
+/// view is compared there).
+#[test]
+fn traffic_shape_after_a_deviation_is_a_prefix_of_the_honest_one() {
+    type Cheat = fn(&mut Party);
+    let cheats: [(&str, Cheat); 5] = [
+        ("wrong copy in the product check", |p| p.test_cheat_copies = 1),
+        ("wrong copy, then zeros", |p| p.test_cheat_copies = 2),
+        ("wrong copy of a shuffle seed", |p| p.test_cheat_copies = 3),
+        ("tampered shuffle", |p| p.test_cheat_shuffle = true),
+        ("a message one word short", |p| p.test_cheat_copies = 4),
+    ];
+    for (batch, other) in [(Batch::One(S1_A), Batch::One(S1_B)), (Batch::Two(S2_A), Batch::Two(S2_B))] {
+        let honest = run(batch, true, 1);
+        for (name, cheat) in cheats {
+            let views = run_with(other, 2, |p| {
+                if p.id == 1 {
+                    cheat(p);
+                }
+            });
+            for (i, (aborted, v)) in views.iter().enumerate() {
+                if i != 1 {
+                    assert!(aborted, "{name}: honest server {i} did not abort");
+                }
+                if i != 1 && name.contains("short") {
+                    continue; // it received the short message itself
+                }
+                let h = &honest[i].message_lens;
+                assert!(
+                    v.message_lens.len() <= h.len() && v.message_lens[..] == h[..v.message_lens.len()],
+                    "{name}: server {i} received traffic that is not a prefix of an honest run's"
+                );
+                let lo: Vec<usize> = v.openings.iter().map(Vec::len).collect();
+                let ho: Vec<usize> = honest[i].openings.iter().map(Vec::len).collect();
+                assert!(lo.len() <= ho.len() && lo[..] == ho[..lo.len()], "{name}: server {i} opened differently");
+            }
+        }
+    }
+}
+
+/// One malicious-mode run, possibly cheating, as set up by `setup`; returns whether each
+/// server aborted, and its view up to that point.
+fn run_with(batch: Batch, seed: u64, setup: impl Fn(&mut Party) + Sync) -> [(bool, View); 3] {
+    let (malicious, validate) = (true, true);
+    match batch {
+        Batch::One(o) => {
+            let views: [Vec<SharedOrder>; 3] = share_orders(o, BITS, splitmix(seed));
+            let params = Params { symbol_bits: BITS, passes: 2, malicious, validate };
+            run3(true, |p| {
+                setup(p);
+                let r = run_auction(p, &views[p.id], params);
+                (r.is_err(), take_view(p))
+            })
+        }
+        Batch::Two(o) => {
+            let views: [Vec<SharedLimitOrder>; 3] = share_limit_orders(o, BITS, splitmix(seed));
+            let params = Stage2Params { symbol_bits: BITS, malicious, validate };
+            run3(true, |p| {
+                setup(p);
+                let r = run_stage2(p, &views[p.id], params);
+                (r.is_err(), take_view(p))
+            })
+        }
+    }
+}
+
 // ----- openings -----
 
 /// Hash an opened vector into one of 16 buckets.

@@ -43,17 +43,18 @@ fn share_flags(p: &mut Party, mine: &[bool]) -> Result<Vec<bool>, Abort> {
     p.net.stats.rounds += 1;
     p.net.send_next(enc(mine));
     p.net.send_prev(enc(mine));
-    let from_prev = p.net.recv_prev();
-    let from_next = p.net.recv_next();
+    let n = mine.len();
+    let from_prev = p.net.recv_prev_len(n);
+    let from_next = p.net.recv_next_len(n);
     // Echo: tell each neighbour what the other neighbour told us.
     p.net.stats.rounds += 1;
     p.net.send_next(from_prev.clone());
     p.net.send_prev(from_next.clone());
-    let next_said_per_prev = p.net.recv_prev(); // prev's copy of what next sent it
-    let prev_said_per_next = p.net.recv_next(); // next's copy of what prev sent it
+    let next_said_per_prev = p.net.recv_prev_len(n); // prev's copy of what next sent it
+    let prev_said_per_next = p.net.recv_next_len(n); // next's copy of what prev sent it
     let consistent = next_said_per_prev == from_next && prev_said_per_next == from_prev;
     p.agree(consistent)?;
-    Ok((0..mine.len()).map(|k| mine[k] || from_prev[k] == 1 || from_next[k] == 1).collect())
+    Ok((0..n).map(|k| mine[k] || from_prev[k] == 1 || from_next[k] == 1).collect())
 }
 
 /// Check every order's replicated shares: summand x_{i+1} is party i's s1
@@ -62,8 +63,9 @@ fn share_flags(p: &mut Party, mine: &[bool]) -> Result<Vec<bool>, Abort> {
 fn consistency(p: &mut Party, orders: &[Vec<A>]) -> Result<Vec<bool>, Abort> {
     let my_s1: Vec<u64> = orders.iter().flat_map(|o| o.iter().map(|w| w.s1)).collect();
     p.net.stats.rounds += 1;
+    let len = my_s1.len();
     p.net.send_next(my_s1);
-    let prev_s1 = p.net.recv_prev();
+    let prev_s1 = p.net.recv_prev_len(len);
     let mut at = 0;
     let local_bad: Vec<bool> = orders
         .iter()

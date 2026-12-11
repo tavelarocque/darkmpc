@@ -114,8 +114,8 @@ impl Party {
         let (a_id, b_id) = ((c + 1) % 3, (c + 2) % 3);
         let n = perm.n;
         if self.id == c {
-            let from_a = self.net.recv_next(); // A = c+1 is C's next
-            let from_b = self.net.recv_prev(); // B = c+2 is C's previous
+            let from_a = self.net.recv_next_len(cols.len() * n); // A = c+1 is C's next
+            let from_b = self.net.recv_prev_len(cols.len() * n); // B = c+2 is C's previous
             for (k, col) in cols.iter_mut().enumerate() {
                 for i in 0..n {
                     col[i] = A { s0: from_b[k * n + i], s1: from_a[k * n + i] };

@@ -23,6 +23,19 @@ pub struct Party {
     pub(crate) cheated: bool,
     /// False once any local check has failed (sticky until the verdict).
     pub(crate) ok_so_far: bool,
+    /// Malicious mode: set once two copies of an opened summand disagree.
+    /// From then until the verdict this party sends fresh words from
+    /// `private` in place of its summands in every opening. A disagreement
+    /// means the corrupt party may have chosen a value this party used, and
+    /// openings are the only messages it sends unmasked, so nothing computed
+    /// from such a value reaches the corrupt party in the clear. The words
+    /// must be unpredictable, not zeros: the corrupt party could match zeros
+    /// and keep the other honest party from noticing. Without this, a wrong
+    /// copy of rho in a product check gave away y
+    /// (docs/design/malicious.md, "A cheater learning secrets before the abort").
+    pub(crate) poisoned: bool,
+    /// A stream under a key no other party has, for the words above.
+    pub(crate) private: Prf,
     /// Number of verified batches so far (for the overall security bound).
     pub verified_batches: u64,
     /// Deferred copy check for checked openings: a keyed linear checksum of
@@ -36,6 +49,31 @@ pub struct Party {
     /// Test hook: make party 1 tamper with the 4b shuffle (malicious mode).
     #[doc(hidden)]
     pub test_cheat_shuffle: bool,
+    /// Test hook: attacks by party 1 on checked openings (see
+    /// tests/verify.rs). 1: a wrong copy of every rho summand while checking
+    /// recorded products. 2: a wrong copy while checking the triples' buckets,
+    /// then zeros as its copies while checking the products. Either way it
+    /// records in `test_rho_probe`, per product, what it holds and receives:
+    /// [a_1, a_2, b_1, b_2, rho, sigma, rho_2, sigma_2, t copy from prev,
+    /// t copy from next, t_1 + t_2, gap]. With `checksum_copies` no second
+    /// copy arrives: "t copy from next" is then the checksum coefficient for
+    /// that product, and gap is the low 64 bits of (checksum received minus
+    /// its own checksum); otherwise gap is 0. 3: a wrong copy of the coin
+    /// seed in a verified shuffle (mac.rs), recorded in `test_mac_probe`.
+    /// 4: one word short in its first checked opening.
+    #[doc(hidden)]
+    pub test_cheat_copies: u8,
+    #[doc(hidden)]
+    pub test_rho_probe: Vec<[u64; 12]>,
+    /// Test hook for attack 3: if set, a verified shuffle appends this
+    /// party's summand 0 of alpha and of every shuffled value; the cheater
+    /// then appends beta' - beta for every value (beta' being what the
+    /// misled party draws), its own part of the sum of (beta' - beta) times
+    /// MAC, and the difference of the two copies of its missing summand of w.
+    #[doc(hidden)]
+    pub test_mac_probe: Option<Vec<u128>>,
+    pub(crate) checking_products: bool,
+    pub(crate) capture_copies: Option<(Vec<u64>, Vec<u64>)>,
     /// If set, every value this party learns from an opening is appended
     /// here, one entry per opening (the leakage audit's view of openings).
     pub opened: Option<Vec<Vec<u64>>>,
@@ -63,8 +101,15 @@ impl Party {
             pending_b: Vec::new(),
             cheated: false,
             ok_so_far: true,
+            poisoned: false,
+            private: Prf::new(&random_key()),
             verified_batches: 0,
             test_cheat_shuffle: false,
+            test_cheat_copies: 0,
+            test_rho_probe: Vec::new(),
+            test_mac_probe: None,
+            checking_products: false,
+            capture_copies: None,
             acc_in: 0,
             acc_out: 0,
             checksum_copies: false,

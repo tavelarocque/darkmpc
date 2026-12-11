@@ -94,16 +94,29 @@ impl Party {
     /// Checked opening mod 2^128 (both copies of the missing summand).
     fn open_checked_a2(&mut self, xs: &[A2]) -> (Vec<u128>, bool) {
         let (mut m0, mut m1) = (Vec::new(), Vec::new());
-        for x in xs {
-            push128(&mut m0, x.s0);
-            push128(&mut m1, x.s1);
+        let was_poisoned = self.poisoned;
+        let filler = was_poisoned && !cfg!(feature = "plant-no-poison");
+        // After a disagreement, unpredictable words in place of summands
+        // (`Party::poisoned`).
+        let junk = if filler { words128(&mut self.private, 2 * xs.len()) } else { Vec::new() };
+        for (k, x) in xs.iter().enumerate() {
+            push128(&mut m0, if filler { junk[2 * k] } else { x.s0 });
+            push128(&mut m1, if filler { junk[2 * k + 1] } else { x.s1 });
         }
         self.net.stats.rounds += 1;
         self.net.send_next(m0);
         self.net.send_prev(m1);
-        let from_prev = self.net.recv_prev();
-        let from_next = self.net.recv_next();
+        let from_prev = self.net.recv_prev_len(2 * xs.len());
+        let from_next = self.net.recv_next_len(2 * xs.len());
         let ok = from_prev == from_next;
+        if self.id == 1
+            && self.test_cheat_copies == 3
+            && let Some(probe) = self.test_mac_probe.as_mut()
+        {
+            probe.extend((0..xs.len()).map(|k| get128(&from_next, k).wrapping_sub(get128(&from_prev, k))));
+        }
+        self.poisoned |= !ok;
+        let ok = ok && !was_poisoned;
         let vals: Vec<u128> =
             xs.iter().enumerate().map(|(k, x)| x.s0.wrapping_add(x.s1).wrapping_add(get128(&from_prev, k))).collect();
         let mut flat = Vec::with_capacity(2 * vals.len());
@@ -120,8 +133,8 @@ impl Party {
         let a_id = (c + 1) % 3;
         let n = perm.n;
         if self.id == c {
-            let from_a = self.net.recv_next();
-            let from_b = self.net.recv_prev();
+            let from_a = self.net.recv_next_len(2 * cols.len() * n);
+            let from_b = self.net.recv_prev_len(2 * cols.len() * n);
             for (k, col) in cols.iter_mut().enumerate() {
                 for (i, x) in col.iter_mut().enumerate() {
                     *x = A2 { s0: get128(&from_b, k * n + i), s1: get128(&from_a, k * n + i) };
@@ -182,14 +195,46 @@ impl Party {
             self.reshare_step_a2(c, perm, &mut both);
         }
         let (vals, macs) = both.split_at(k);
+        if let Some(probe) = self.test_mac_probe.as_mut() {
+            probe.push(alpha.s0);
+            probe.extend(vals.iter().flatten().map(|x| x.s0));
+        }
 
         // Public coefficients, drawn after the shuffle is fixed.
-        let seed: Vec<A> = self.rand_shares(2);
-        let (sv, good_seed) = self.open_checked(&seed);
-        let mut key = [0u8; 16];
-        key[..8].copy_from_slice(&sv[0].to_le_bytes());
-        key[8..].copy_from_slice(&sv[1].to_le_bytes());
-        let beta = words128(&mut Prf::new(&key), k * n);
+        let mut seed: Vec<A> = self.rand_shares(2);
+        // TEST HOOK (`Party::test_cheat_copies` = 3): party 1 sends the next
+        // party a wrong copy of the seed, then computes with the true one.
+        let attack = self.id == 1 && self.test_cheat_copies == 3;
+        if attack {
+            seed[0].s0 = seed[0].s0.wrapping_add(1);
+        }
+        let (mut sv, good_seed) = self.open_checked(&seed);
+        if attack {
+            sv[0] = sv[0].wrapping_sub(1);
+        }
+        let coefficients = |s0: u64, s1: u64| {
+            let mut key = [0u8; 16];
+            key[..8].copy_from_slice(&s0.to_le_bytes());
+            key[8..].copy_from_slice(&s1.to_le_bytes());
+            words128(&mut Prf::new(&key), k * n)
+        };
+        let beta = coefficients(sv[0], sv[1]);
+        if attack && let Some(probe) = self.test_mac_probe.as_mut() {
+            // What the misled party draws, and the cheater's part of the
+            // difference it will see.
+            let delta: Vec<u128> = coefficients(sv[0].wrapping_add(1), sv[1])
+                .iter()
+                .zip(&beta)
+                .map(|(b2, b)| b2.wrapping_sub(*b))
+                .collect();
+            let own = macs
+                .iter()
+                .flatten()
+                .zip(&delta)
+                .fold(0u128, |acc, (m, d)| acc.wrapping_add(d.wrapping_mul(m.s0.wrapping_add(m.s1))));
+            probe.extend(&delta);
+            probe.push(own);
+        }
 
         let (mut u, mut v) = (A2::default(), A2::default());
         for (j, (vc, mc)) in vals.iter().zip(macs).enumerate() {

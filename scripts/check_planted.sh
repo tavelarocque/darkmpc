@@ -23,6 +23,9 @@ darkmpc-mpc:plant-cheat-and
 darkmpc-mpc:plant-cheat-keep-own
 darkmpc-mpc:plant-cheat-triple
 darkmpc-mpc:plant-cheat-open-copy
+darkmpc-mpc:plant-no-poison
+darkmpc-mpc:plant-poison-zeros
+darkmpc-mpc:plant-no-length-check
 darkmpc-auction:plant-skip-consistency
 darkmpc-auction:plant-skip-bit-check
 darkmpc-auction:plant-skip-range-check

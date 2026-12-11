@@ -173,8 +173,24 @@ impl Party {
     /// verdict before anything depending on the values is released.
     pub(crate) fn open_checked<D: Dom>(&mut self, xs: &[D]) -> (Vec<u64>, bool) {
         let n = xs.len();
-        let s0: Vec<u64> = xs.iter().map(|x| x.pair().0).collect();
+        let mut s0: Vec<u64> = xs.iter().map(|x| x.pair().0).collect();
         let mut s1: Vec<u64> = xs.iter().map(|x| x.pair().1).collect();
+        // After a disagreement, send nothing derived from the data, only
+        // unpredictable words of the same (public) lengths; see `Party::poisoned`.
+        // (A party running a test attack is the cheater, so it never poisons itself.)
+        let was_poisoned = self.poisoned && self.test_cheat_copies == 0;
+        if was_poisoned && !cfg!(feature = "plant-no-poison") {
+            if cfg!(feature = "plant-poison-zeros") {
+                s0.iter_mut().chain(s1.iter_mut()).for_each(|w| *w = 0); // PLANTED BUG: predictable filler
+            } else {
+                s0 = self.private.words(n);
+                s1 = self.private.words(n);
+            }
+        }
+        if self.test_cheat_copies == 4 && self.id == 1 && !self.cheated && n > 0 {
+            self.cheated = true;
+            s0.pop(); // TEST CHEAT: a message one word short
+        }
         if cfg!(feature = "plant-cheat-open-copy") && self.id == 1 && !self.cheated && !s1.is_empty() {
             self.cheated = true;
             s1[0] ^= 1; // PLANTED CHEAT: wrong copy of a summand
@@ -184,9 +200,13 @@ impl Party {
             self.net.stats.rounds += 1;
             self.net.send_next(s0);
             self.net.send_prev(s1);
-            let from_prev = self.net.recv_prev();
-            let from_next = self.net.recv_next();
+            let from_prev = self.net.recv_prev_len(n);
+            let from_next = self.net.recv_next_len(n);
             let ok = from_prev == from_next;
+            if let Some(c) = self.capture_copies.as_mut() {
+                *c = (from_prev.clone(), from_next.clone());
+            }
+            self.poisoned |= !ok;
             let vals: Vec<u64> = xs
                 .iter()
                 .zip(&from_prev)
@@ -196,7 +216,7 @@ impl Party {
                 })
                 .collect();
             self.log_open(&vals);
-            return (vals, ok);
+            return (vals, ok && !was_poisoned);
         }
         // Opt-in (`checksum_copies`): 38% less data in malicious mode, but
         // more CPU; median-of-5 A/B on a Mac showed no speed gain on the
@@ -213,8 +233,8 @@ impl Party {
         self.net.stats.rounds += 1;
         self.net.send_next(s0);
         self.net.send_prev(vec![self.acc_out as u64, (self.acc_out >> 64) as u64]);
-        let from_prev = self.net.recv_prev();
-        let w = self.net.recv_next();
+        let from_prev = self.net.recv_prev_len(n);
+        let w = self.net.recv_next_len(2);
         // Received values: key shared with the next party (it holds the copy).
         let r_in = self.next.words(n);
         for k in 0..n {
@@ -222,7 +242,14 @@ impl Party {
         }
         // Cumulative sums: an earlier mismatch can never cancel out (the
         // cheater does not know the key). 16 bytes, one hop.
-        let copies_ok = ((w[0] as u128) | ((w[1] as u128) << 64)) == self.acc_in;
+        let w = (w[0] as u128) | ((w[1] as u128) << 64);
+        if let Some(c) = self.capture_copies.as_mut() {
+            let mut keys = r_in.clone();
+            keys.push(w.wrapping_sub(self.acc_in) as u64);
+            *c = (from_prev.clone(), keys);
+        }
+        let copies_ok = w == self.acc_in;
+        self.poisoned |= !copies_ok;
         let vals: Vec<u64> = xs
             .iter()
             .zip(&from_prev)
@@ -232,7 +259,7 @@ impl Party {
             })
             .collect();
         self.log_open(&vals);
-        (vals, copies_ok)
+        (vals, copies_ok && !was_poisoned)
     }
 
     /// Public checked opening of arithmetic values (malicious mode).
@@ -263,8 +290,35 @@ impl Party {
         let mut masked = Vec::with_capacity(2 * n);
         masked.extend(xyz.iter().zip(abc).map(|(p, t)| D::sub(p.0, t.0)));
         masked.extend(xyz.iter().zip(abc).map(|(p, t)| D::sub(p.1, t.1)));
-        let (open, good) = self.open_checked(&masked);
+        // TEST HOOK (`Party::test_cheat_copies`): party 1 attacks the check.
+        let attack = if D::ARITH && self.id == 1 { self.test_cheat_copies } else { 0 };
+        let probe = attack != 0 && self.checking_products;
+        let mine: Vec<(u64, u64)> = masked.iter().map(|m| m.pair()).collect();
+        if (attack == 1 && self.checking_products) || (attack == 2 && !self.checking_products) {
+            // A wrong copy of every rho summand, to the next party.
+            for m in masked.iter_mut().take(n) {
+                let (s0, s1) = m.pair();
+                *m = D::make(D::plus(s0, 1), s1);
+            }
+        } else if attack == 2 {
+            // Zeros as every copy to the previous party.
+            for m in masked.iter_mut() {
+                *m = D::make(m.pair().0, 0);
+            }
+        }
+        let (mut open, good) = self.open_checked(&masked);
         *ok &= good;
+        if attack != 0 {
+            // The cheater knows its true summands: undo its own tampering in
+            // what it opened, so it computes with the true rho and sigma.
+            for (o, (m, &(s0, s1))) in open.iter_mut().zip(masked.iter().zip(&mine)) {
+                let (t0, t1) = m.pair();
+                *o = D::plus(D::minus(D::minus(*o, t0), t1), D::plus(s0, s1));
+            }
+        }
+        if probe {
+            self.capture_copies = Some((Vec::new(), Vec::new()));
+        }
         let ts: Vec<D> = (0..n)
             .map(|k| {
                 let (rho, sigma) = (open[k], open[n + k]);
@@ -273,8 +327,36 @@ impl Party {
                 D::add_pub(t, D::minus(0, D::times(rho, sigma)), id)
             })
             .collect();
+        let mut ts = ts;
+        if attack == 2 && !self.checking_products {
+            // Zeros as every copy to the previous party here too, so it keeps
+            // seeing matching copies (zeros) from the poisoned party and itself.
+            for t in ts.iter_mut() {
+                *t = D::make(t.pair().0, 0);
+            }
+        }
         let (vals, good) = self.open_checked(&ts);
         *ok &= good && vals.iter().all(|&v| v == 0);
+        if let Some((from_prev, from_next)) = self.capture_copies.take() {
+            for k in 0..n {
+                let ((a1, a2), (b1, b2)) = (abc[k].0.pair(), abc[k].1.pair());
+                let (t1, t2) = ts[k].pair();
+                self.test_rho_probe.push([
+                    a1,
+                    a2,
+                    b1,
+                    b2,
+                    open[k],
+                    open[n + k],
+                    mine[k].1,
+                    mine[n + k].1,
+                    from_prev[k],
+                    from_next[k],
+                    t1.wrapping_add(t2),
+                    if self.checksum_copies { from_next[n] } else { 0 },
+                ]);
+            }
+        }
     }
 
     /// n verified triples (FLNW Protocol 3.2): generate NB + C, shuffle them
@@ -329,7 +411,9 @@ impl Party {
             let batch: Vec<(A, A, A)> = self.pending_a.drain(..take).collect();
             let mut ok = true;
             let tr = self.triples::<A>(batch.len(), &mut ok);
+            self.checking_products = true;
             self.check_pairs(&batch, &tr, &mut ok);
+            self.checking_products = false;
             self.ok_so_far &= ok;
             self.verified_batches += 1;
         }
@@ -357,11 +441,13 @@ impl Party {
     /// Tell both other servers whether this one's checks passed and learn
     /// theirs; any failure anywhere aborts every honest server. One round.
     pub fn agree(&mut self, ok: bool) -> Result<(), Abort> {
+        // A poisoned party always votes no, whatever its caller passed.
+        let ok = ok && !(self.poisoned && self.test_cheat_copies == 0);
         self.net.stats.rounds += 1;
         self.net.send_next(vec![ok as u64]);
         self.net.send_prev(vec![ok as u64]);
-        let a = self.net.recv_prev();
-        let b = self.net.recv_next();
+        let a = self.net.recv_prev_len(1);
+        let b = self.net.recv_next_len(1);
         if ok && a == [1] && b == [1] { Ok(()) } else { Err(Abort) }
     }
 

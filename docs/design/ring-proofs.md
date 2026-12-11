@@ -19,6 +19,8 @@ When both holders are honest they agree, because honest servers follow the proto
 $$\text{one copy is honest} \;\Longrightarrow\; \text{an honest receiver either aborts or learns the true } x.$$
 This is the replicated-sharing reveal of Eerikson et al. (ITC 2020, Section 2.4). Every opening in malicious mode is checked.
 
+**Correction.** In the code, "aborts" meant "aborts at the next agreement round", and a check could open a second value, computed from the first, before that round. A cheating server could exploit this to learn secrets (`docs/design/malicious.md`, "A cheater learning secrets before the abort"). A server that sees two copies disagree now sends only unpredictable filler until the abort, and Fact 1 holds in this form: an honest receiver either uses the true value, or aborts at the next agreement round without having sent anything unmasked that depends on a value the cheater chose. The lemmas below need only that form.
+
 **Fact 2 (additive attack).** In the multiplication protocol, $P_j$ computes
 $$z_j = x_j y_j + x_j y_{j+1} + x_{j+1} y_j + \alpha_j$$
 and sends it to $P_{j-1}$, where $\alpha_0 + \alpha_1 + \alpha_2 = 0$. Let $P_c$ be corrupt and suppose it sends $z_c + \delta$ instead of $z_c$.
