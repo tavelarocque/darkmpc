@@ -65,7 +65,7 @@ Correctness and security claims here rest on checks that were built to fail when
 
 - **A reference and differential tests.** The plain matcher defines correct output. Property tests generate random batches (biased towards ties, crossings and boundary values) and require the MPC output to equal the reference's exactly, in both modes, for both stages.
 - **Properties of the reference itself:** conservation, time and price priority, maximal volume against a brute-force search over every price, and agreement of Stage 2 with Stage 1 when all limits are equal.
-- **Planted bugs.** 27 deliberate bugs live in the code behind feature flags, ranging from a wrong share in multiplication to a cheating server keeping its own share, a skipped input check, or a leak. `scripts/check_planted.sh` builds the workspace once per bug and fails unless every one is caught. A test suite that has never caught anything has not shown it can.
+- **Planted bugs.** 31 deliberate bugs live in the code behind feature flags, ranging from a wrong share in multiplication to a cheating server keeping its own share, a skipped input check, or a leak. `scripts/check_planted.sh` builds the workspace once per bug and fails unless every one is caught. A test suite that has never caught anything has not shown it can.
 - **Exhaustive proof checks.** The two theorems are checked by brute force on instances small enough to enumerate: every error pattern and every bucket permutation for the product checks, and the exact best pass probability in small rings for the shuffle check.
 
 **What the checks found.** The method earned its cost:

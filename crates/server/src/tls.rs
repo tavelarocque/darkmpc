@@ -65,13 +65,19 @@ impl SendHalf for TlsSend {
     }
 }
 
+/// Largest message a peer may announce, in words (2 GiB). Anything larger
+/// is a malformed frame: a peer must not be able to make this server
+/// allocate without bound.
+const MAX_FRAME_WORDS: u64 = 1 << 28;
+
 struct TlsRecv(InStream);
 impl RecvHalf for TlsRecv {
     fn recv(&mut self) -> Vec<u64> {
         let mut len = [0u8; 8];
         self.0.read_exact(&mut len).expect("peer closed the connection");
-        let n = u64::from_le_bytes(len) as usize;
-        let mut buf = vec![0u8; 8 * n];
+        let n = u64::from_le_bytes(len);
+        assert!(n <= MAX_FRAME_WORDS, "malformed frame from a peer (announces {n} words)");
+        let mut buf = vec![0u8; 8 * n as usize];
         self.0.read_exact(&mut buf).expect("peer closed the connection");
         buf.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
     }
@@ -233,6 +239,7 @@ pub fn into_net(mut l: Links, model: Option<NetModel>) -> (Net, Key, Key, Vec<Jo
         u64::from_le_bytes(k_next[8..].try_into().unwrap()),
     ]);
     let w = from_prev.recv();
+    assert!(w.len() == 2, "the previous server sent a malformed key ({} words)", w.len());
     let mut k_own = [0u8; 16];
     k_own[..8].copy_from_slice(&w[0].to_le_bytes());
     k_own[8..].copy_from_slice(&w[1].to_le_bytes());

@@ -7,7 +7,7 @@ Traders split each order into secret shares and send one to each of three indepe
 > **Research prototype. Not audited. Not for real trading.**
 >
 > - **Honest majority.** Security holds if at most one of the three servers is corrupt. Two colluding servers see everything.
-> - **Proofs not reviewed.** Malicious security rests on two extensions of published analyses that are proved by the author ([ring-proofs](docs/design/ring-proofs.md)) and have not been reviewed by an expert. There is no published end-to-end simulation proof for malicious mode. Writing one found a way for a cheating server to learn secret values before the abort, and a crash on messages of the wrong length; both are fixed and tested ([malicious](docs/design/malicious.md), last section).
+> - **Proofs not reviewed.** Malicious security rests on two extensions of published analyses that are proved by the author ([ring-proofs](docs/design/ring-proofs.md)) and have not been reviewed by an expert. There is no published end-to-end simulation proof for malicious mode. Writing one found a way for a cheating server to learn secret values before the abort, and a crash on messages of the wrong length; an independent review of the fix found a smaller leak it had missed. All are fixed and tested ([malicious](docs/design/malicious.md), last section).
 > - **Security with selective abort.** A corrupt server can always stop an auction, and can make one honest server stop while the other waits. No honest server outputs a wrong value.
 > - **Public batch size.** The number of orders per batch is revealed; padding is not implemented.
 >
@@ -42,7 +42,7 @@ The only published three-party actively secure dark pool (Cartlidge, Smart and T
 ## How it is checked
 
 - **A reference matcher** in plain Rust defines correct output. Property tests require the MPC output to equal it exactly, on random batches biased towards ties, crossings and boundary values, in both modes and both stages.
-- **30 planted bugs** live in the code behind feature flags: wrong shares, cheating servers, skipped input checks, mechanism errors, a server that keeps sending data after it has seen a cheat, a server that accepts a message of the wrong length, and leaks that keep every output correct. `scripts/check_planted.sh` fails unless the tests catch every one.
+- **31 planted bugs** live in the code behind feature flags: wrong shares, cheating servers, skipped input checks, mechanism errors, a server that keeps sending data after it has seen a cheat (in openings, or only in multiplications), a server that accepts a message of the wrong length, and leaks that keep every output correct. `scripts/check_planted.sh` fails unless the tests catch every one.
 - **A leakage audit.** A simulation proof that a server's view reveals nothing beyond the batch size ([leakage-audit](docs/design/leakage-audit.md)), plus tests that every server's traffic has the same shape for any orders and that everything opened is distributed independently of them.
 - **Proofs checked by brute force.** The two theorems behind malicious security are also checked exhaustively on small instances ([proof_checks.rs](crates/mpc/tests/proof_checks.rs)).
 
@@ -59,7 +59,7 @@ The [design report](docs/design-report.md#7-how-it-was-checked) lists them.
 Needs Rust 1.85 or newer (edition 2024).
 
 ```
-cargo test --workspace                 # 102 tests (2 slow proof checks run with -- --ignored)
+cargo test --workspace                 # 104 tests (2 slow proof checks run with -- --ignored)
 ./scripts/check_planted.sh             # every planted bug must be caught
 cargo run --release -p darkmpc-auction --example stages -- 1024 lan malicious
                                        # both stages in one process, simulated LAN, checked

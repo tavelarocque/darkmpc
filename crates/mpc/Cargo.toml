@@ -30,6 +30,8 @@ plant-cheat-open-copy = []
 plant-no-poison = []
 # ... sends zeros instead of unpredictable words, which the corrupt party can match.
 plant-poison-zeros = []
+# ... poisons openings but not multiplication messages (the shuffle check then leaks).
+plant-poison-openings-only = []
 # A message of the wrong length is used as it came (Net::recv_next_len).
 plant-no-length-check = []
 # Planted gap: the 4b shuffle check is skipped (a tampering shuffle must then go unnoticed by everything else).

@@ -168,6 +168,7 @@ fn poisoned_party_cannot_be_matched_by_the_cheater() {
     let mut r = splitmix(98);
     let x: Vec<u64> = (0..50).map(|_| r()).collect();
     let y: Vec<u64> = (0..50).map(|_| r()).collect();
+    let mut leaks = Vec::new();
     for checksum in [false, true] {
         let probe = attack_product_check(2, checksum, &x, &y);
         // Party 0's copy minus the true summand t_0 = -(t_1 + t_2) is
@@ -186,13 +187,11 @@ fn poisoned_party_cannot_be_matched_by_the_cheater() {
                 seen == sigma2.wrapping_mul(a0).wrapping_add(rho2.wrapping_mul(b0))
             })
             .count();
-        assert_eq!(
-            related,
-            0,
-            "party 1 learned a relation between x and y for {related} of {} products (checksum_copies = {checksum})",
-            y.len()
-        );
+        if related > 0 {
+            leaks.push(format!("{related} of {} products with checksum_copies = {checksum}", y.len()));
+        }
     }
+    assert!(leaks.is_empty(), "party 1 learned a relation between x and y for {}", leaks.join(", "));
 }
 
 /// Attack 1 with `checksum_copies`. Party 1 gets no second copy of its
@@ -247,9 +246,9 @@ fn wrong_seed_copy_reveals_nothing_before_the_abort() {
     });
     assert!(out[0].0 && out[2].0, "the honest servers must abort");
     // Summand 0 of alpha and of each shuffled value, from each party, then
-    // the cheater's beta' - beta, its own part, and the difference of copies.
+    // the cheater's beta' - beta, its own part, the difference of copies and w.
     let m = (out[0].1.len() - 1) as usize;
-    assert!(m > 0 && out[1].1.len() == 1 + m + m + 2, "the attack must have run once");
+    assert!(m > 0 && out[1].1.len() == 1 + m + m + 3, "the attack must have run once");
     let alpha = (0..3).fold(0u128, |a, j| a.wrapping_add(out[j].1[0]));
     let value = |i: usize| (0..3).fold(0u128, |a, j| a.wrapping_add(out[j].1[1 + i]));
     let rest = &out[1].1[1 + m..];
@@ -264,27 +263,89 @@ fn wrong_seed_copy_reveals_nothing_before_the_abort() {
 /// message to it, so the honest party that gets the short message sees a
 /// mismatch like any other wrong copy, and every server aborts cleanly at
 /// the next agreement round. Without that, the honest party computed on a
-/// short vector. `plant-no-length-check` must make this test fail.
+/// short vector. Run in both copy modes; with `checksum_copies` the
+/// checksum message is short as well. `plant-no-length-check` must make
+/// this test fail.
 #[test]
 fn short_message_is_a_clean_abort() {
     let x: Vec<u64> = (0..40).map(|k| k * 3 + 1).collect();
     let y: Vec<u64> = (0..40).map(|k| 50 - k).collect();
     let (vx, vy) = (views(&x, 7), views(&y, 8));
-    let out = std::thread::scope(|s| {
-        s.spawn(|| {
-            run3(false, |p| {
-                p.malicious = true;
-                if p.id == 1 {
-                    p.test_cheat_copies = 4; // only the cheater
-                }
-                let z = p.mul(&vx[p.id], &vy[p.id]);
-                p.open_a_safe(&z)
+    for checksum in [false, true] {
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                run3(false, |p| {
+                    p.malicious = true;
+                    p.checksum_copies = checksum;
+                    if p.id == 1 {
+                        p.test_cheat_copies = 4; // only the cheater
+                    }
+                    let z = p.mul(&vx[p.id], &vy[p.id]);
+                    p.open_a_safe(&z)
+                })
             })
-        })
-        .join()
-    });
-    let out = out.expect("an honest server panicked on a short message");
-    for (i, r) in out.iter().enumerate() {
-        assert!(r.is_err(), "server {i} did not abort after a short message");
+            .join()
+        });
+        let out = out
+            .unwrap_or_else(|_| panic!("an honest server panicked on a short message (checksum_copies = {checksum})"));
+        for (i, r) in out.iter().enumerate() {
+            assert!(r.is_err(), "server {i} did not abort after a short message (checksum_copies = {checksum})");
+        }
+    }
+}
+
+/// Attack 3 again, read through the multiplication instead of the copies.
+/// Between the seed and w the check multiplies alpha by u, and party 2,
+/// misled by the wrong seed, computes u' with beta'. Its multiplication
+/// message to party 1 is masked by r_2 - r_0 (r_j from key k_j), and party
+/// 0's summand of w, which party 0 opens to party 1 one round later, carries
+/// r_0 - r_1. The r_0 cancels and party 1 knows k_1 and k_2, so it can
+/// remove the rest, and the w it reconstructs satisfies w - alpha_2 du_2 = alpha_2 du_0 + alpha_0 du_2,
+/// where du_j = sum (beta'_i - beta_i) y_{j,i}. Party 1 knows alpha_2 and
+/// du_2, so whenever du_2 is even this gives it low bits of du_0 and hence
+/// of a combination of the shuffled values that it chose. Poisoning the
+/// openings alone does not stop this; poisoning the multiplication message
+/// does. `plant-poison-openings-only` must make this test fail.
+#[test]
+fn wrong_seed_copy_reveals_nothing_through_the_multiplication() {
+    for checksum in [false, true] {
+        for seed in 0..4u64 {
+            let n = 12;
+            let mut r = splitmix(90 + seed);
+            let xs: Vec<u64> = (0..n).map(|_| r()).collect();
+            let mut order: Vec<u64> = (0..n as u64).collect();
+            for i in (1..n).rev() {
+                order.swap(i, (r() % (i as u64 + 1)) as usize);
+            }
+            let (vx, vr) = (views(&xs, 20 + seed), views(&order, 30 + seed));
+            let out = run3(false, |p| {
+                p.malicious = true;
+                p.checksum_copies = checksum;
+                p.test_mac_probe = Some(Vec::new());
+                if p.id == 1 {
+                    p.test_cheat_copies = 3; // only the cheater
+                }
+                let mut cols = vec![vx[p.id].clone()];
+                let res = p.apply_shared_perm(&vr[p.id], &mut cols);
+                (res.is_err(), p.test_mac_probe.take().unwrap_or_default())
+            });
+            assert!(out[0].0 && out[2].0, "the honest servers must abort");
+            let m = out[0].1.len() - 1;
+            assert!(m > 0 && out[1].1.len() == 1 + m + m + 3, "the attack must have run once");
+            let alpha = |j: usize| out[j].1[0];
+            let du = |j: usize| {
+                let delta = &out[1].1[1 + m..1 + 2 * m];
+                (0..m).fold(0u128, |a, i| a.wrapping_add(delta[i].wrapping_mul(out[j].1[1 + i])))
+            };
+            let w = out[1].1[1 + 2 * m + 2];
+            let leaked = alpha(2)
+                .wrapping_mul(du(2))
+                .wrapping_add(alpha(2).wrapping_mul(du(0)))
+                .wrapping_add(alpha(0).wrapping_mul(du(2)));
+            assert_ne!(
+                w, leaked,
+                "the w party 1 sees is a function of the secret values (checksum_copies = {checksum})"
+            );
+        }
     }
 }

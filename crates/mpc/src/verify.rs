@@ -187,7 +187,8 @@ impl Party {
                 s1 = self.private.words(n);
             }
         }
-        if self.test_cheat_copies == 4 && self.id == 1 && !self.cheated && n > 0 {
+        let short = self.test_cheat_copies == 4 && self.id == 1 && !self.cheated && n > 0;
+        if short {
             self.cheated = true;
             s0.pop(); // TEST CHEAT: a message one word short
         }
@@ -232,7 +233,11 @@ impl Party {
         }
         self.net.stats.rounds += 1;
         self.net.send_next(s0);
-        self.net.send_prev(vec![self.acc_out as u64, (self.acc_out >> 64) as u64]);
+        let mut sum = vec![self.acc_out as u64, (self.acc_out >> 64) as u64];
+        if short {
+            sum.pop(); // TEST CHEAT: the checksum one word short too
+        }
+        self.net.send_prev(sum);
         let from_prev = self.net.recv_prev_len(n);
         let w = self.net.recv_next_len(2);
         // Received values: key shared with the next party (it holds the copy).
@@ -260,11 +265,6 @@ impl Party {
             .collect();
         self.log_open(&vals);
         (vals, copies_ok && !was_poisoned)
-    }
-
-    /// Public checked opening of arithmetic values (malicious mode).
-    pub fn open_a_checked(&mut self, xs: &[A]) -> (Vec<u64>, bool) {
-        self.open_checked(xs)
     }
 
     /// A public random permutation from jointly opened randomness. The
@@ -444,6 +444,7 @@ impl Party {
         // A poisoned party always votes no, whatever its caller passed.
         let ok = ok && !(self.poisoned && self.test_cheat_copies == 0);
         self.net.stats.rounds += 1;
+        self.net.test_votes.push(self.net.test_sent);
         self.net.send_next(vec![ok as u64]);
         self.net.send_prev(vec![ok as u64]);
         let a = self.net.recv_prev_len(1);

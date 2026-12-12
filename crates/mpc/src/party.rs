@@ -25,13 +25,17 @@ pub struct Party {
     pub(crate) ok_so_far: bool,
     /// Malicious mode: set once two copies of an opened summand disagree.
     /// From then until the verdict this party sends fresh words from
-    /// `private` in place of its summands in every opening. A disagreement
-    /// means the corrupt party may have chosen a value this party used, and
-    /// openings are the only messages it sends unmasked, so nothing computed
-    /// from such a value reaches the corrupt party in the clear. The words
-    /// must be unpredictable, not zeros: the corrupt party could match zeros
-    /// and keep the other honest party from noticing. Without this, a wrong
-    /// copy of rho in a product check gave away y
+    /// `private` in place of its summands in every opening and in place of
+    /// its message in every multiplication and AND (`mult_message`). A
+    /// disagreement means the corrupt party may have chosen a value this
+    /// party used. An opening summand is sent in the clear, and a
+    /// multiplication message is masked by one half of a zero sharing whose
+    /// other half the other honest party can reveal in a later opening, so
+    /// neither may carry anything computed from such a value. The words must
+    /// be unpredictable, not zeros: the corrupt party could match zeros and
+    /// keep the other honest party from noticing. Without this, a wrong copy
+    /// of rho in a product check gave away y, and a wrong copy of a shuffle
+    /// check's seed gave away bits of the shuffled values
     /// (docs/design/malicious.md, "A cheater learning secrets before the abort").
     pub(crate) poisoned: bool,
     /// A stream under a key no other party has, for the words above.
@@ -40,7 +44,8 @@ pub struct Party {
     pub verified_batches: u64,
     /// Deferred copy check for checked openings: a keyed linear checksum of
     /// the values received from the previous party, and of this party's own
-    /// copies of those values for its previous party. Compared in `agree`.
+    /// copies of those values for its previous party. Compared in each
+    /// checked opening (`open_checked`).
     pub(crate) acc_in: u128,
     pub(crate) acc_out: u128,
     /// Malicious mode: check second copies by keyed checksum instead of
@@ -60,7 +65,8 @@ pub struct Party {
     /// that product, and gap is the low 64 bits of (checksum received minus
     /// its own checksum); otherwise gap is 0. 3: a wrong copy of the coin
     /// seed in a verified shuffle (mac.rs), recorded in `test_mac_probe`.
-    /// 4: one word short in its first checked opening.
+    /// 4: one word short in its first checked opening (with
+    /// `checksum_copies`, the checksum message as well).
     #[doc(hidden)]
     pub test_cheat_copies: u8,
     #[doc(hidden)]
@@ -69,7 +75,8 @@ pub struct Party {
     /// party's summand 0 of alpha and of every shuffled value; the cheater
     /// then appends beta' - beta for every value (beta' being what the
     /// misled party draws), its own part of the sum of (beta' - beta) times
-    /// MAC, and the difference of the two copies of its missing summand of w.
+    /// MAC, the difference of the two copies of its missing summand of w,
+    /// and the value of w it reconstructs.
     #[doc(hidden)]
     pub test_mac_probe: Option<Vec<u128>>,
     pub(crate) checking_products: bool,
@@ -201,6 +208,19 @@ impl Party {
         z
     }
 
+    /// A multiplication or AND message as this party sends it: once
+    /// poisoned, fresh words from `private` of the same length instead (see
+    /// `poisoned`). (A party running a test attack is the cheater, so it
+    /// never poisons itself.)
+    pub(crate) fn mult_message(&mut self, msg: Vec<u64>) -> Vec<u64> {
+        let poisoned = self.poisoned && self.test_cheat_copies == 0;
+        if poisoned && !cfg!(feature = "plant-no-poison") && !cfg!(feature = "plant-poison-openings-only") {
+            self.private.words(msg.len())
+        } else {
+            msg
+        }
+    }
+
     pub(crate) fn mul_inner(&mut self, xs: &[A], ys: &[A], cheat: Cheat) -> Vec<A> {
         assert_eq!(xs.len(), ys.len());
         let alpha = self.zero_shares_add(xs.len());
@@ -220,6 +240,7 @@ impl Party {
         if cheat == Cheat::Message && !sent.is_empty() {
             sent[0] = sent[0].wrapping_add(1); // PLANTED CHEAT: wrong message
         }
+        let sent = self.mult_message(sent);
         let z_next = self.net.to_prev_from_next(sent);
         let mut own = z;
         if cheat == Cheat::KeepOwn && !own.is_empty() {
@@ -253,6 +274,7 @@ impl Party {
         if cheat == Cheat::Message && !sent.is_empty() {
             sent[0] ^= 1; // PLANTED CHEAT: flipped output bit
         }
+        let sent = self.mult_message(sent);
         let z_next = self.net.to_prev_from_next(sent);
         z.into_iter().zip(z_next).map(|(s0, s1)| B { s0, s1 }).collect()
     }

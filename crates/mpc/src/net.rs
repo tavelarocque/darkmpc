@@ -96,6 +96,11 @@ struct ModelRecv {
 impl RecvHalf for ModelRecv {
     fn recv(&mut self) -> Vec<u64> {
         let mut msg = self.inner.recv();
+        if msg.len() < 2 {
+            // No stamp: a malformed message from a deviating party. Deliver
+            // it now; the receive fits it to its length.
+            return msg;
+        }
         let lo = msg.pop().expect("missing stamp") as u128;
         let hi = msg.pop().expect("missing stamp") as u128;
         let arrive = (hi << 64) | lo;
@@ -129,6 +134,19 @@ pub struct Net {
     pub stats: Stats,
     /// If set, every received message is appended here (the party's view).
     pub transcript: Option<Vec<Vec<u64>>>,
+    /// Messages sent so far (counted for the test hook below).
+    #[doc(hidden)]
+    pub test_sent: u64,
+    /// Test hook: `Some((k, d))` makes this party send its k-th message
+    /// (counting from 0) with `d` words removed (d < 0) or extra words
+    /// appended (d > 0), to check that every receive copes.
+    #[doc(hidden)]
+    pub test_resize_send: Option<(u64, i64)>,
+    /// Where this party's agreement votes fall among the messages it sent:
+    /// `test_sent` just before each vote (the two copies are that message
+    /// and the next).
+    #[doc(hidden)]
+    pub test_votes: Vec<u64>,
 }
 
 impl Net {
@@ -145,7 +163,17 @@ impl Net {
         let to_prev = wrap_send(to_prev, model);
         let from_next = wrap_recv(from_next, model);
         let from_prev = wrap_recv(from_prev, model);
-        Net { to_next, to_prev, from_next, from_prev, stats: Stats::default(), transcript: None }
+        Net {
+            to_next,
+            to_prev,
+            from_next,
+            from_prev,
+            stats: Stats::default(),
+            transcript: None,
+            test_sent: 0,
+            test_resize_send: None,
+            test_votes: Vec::new(),
+        }
     }
 
     /// Three connected in-memory endpoints; endpoint i is party i.
@@ -224,14 +252,28 @@ impl Net {
 
     /// One-way send to the next party (counts bytes, not rounds).
     pub fn send_next(&mut self, msg: Vec<u64>) {
+        let msg = self.test_resize(msg);
         self.stats.bytes_sent += 8 * msg.len() as u64;
         self.to_next.send(msg);
     }
 
     /// One-way send to the previous party (counts bytes, not rounds).
     pub fn send_prev(&mut self, msg: Vec<u64>) {
+        let msg = self.test_resize(msg);
         self.stats.bytes_sent += 8 * msg.len() as u64;
         self.to_prev.send(msg);
+    }
+
+    /// The test hook `test_resize_send`; a no-op otherwise.
+    fn test_resize(&mut self, mut msg: Vec<u64>) -> Vec<u64> {
+        if let Some((k, d)) = self.test_resize_send
+            && k == self.test_sent
+        {
+            let len = (msg.len() as i64 + d).max(0) as usize;
+            msg.resize(len, 0x5EED_5EED_5EED_5EED);
+        }
+        self.test_sent += 1;
+        msg
     }
 
     pub fn recv_next(&mut self) -> Vec<u64> {

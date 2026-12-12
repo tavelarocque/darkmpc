@@ -99,7 +99,7 @@ They check the two facts the proof relies on, on the actual code.
 - `plant-open-unshuffled` opens $\rho$ without shuffling it first, so the sorting permutation, which is the order of the data, becomes public. Caught in Stage 1, Stage 2 and malicious mode, with a statistic of 600, the maximum for 300 runs per batch.
 - `plant-stage2-debug-open` leaves a stray opening of the clearing prices in Stage 2, the kind of thing a debugging session leaves behind. Caught in both modes, with a statistic of 600.
 
-With them, `check_planted.sh` runs 27 planted bugs.
+`check_planted.sh` runs them with the other planted bugs.
 
 **What the tests cannot show.** A chi-squared test on a hash bucket detects gross dependence, not a subtle bias. Four orders is a small batch. Passing is evidence that the implementation follows the protocol the proof is about, not a proof in itself.
 

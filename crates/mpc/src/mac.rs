@@ -87,6 +87,7 @@ impl Party {
                 t
             })
             .collect();
+        let msg = self.mult_message(msg);
         let back = self.net.to_prev_from_next(msg);
         (0..n).map(|k| A2 { s0: z[k], s1: get128(&back, k) }).collect()
     }
@@ -94,7 +95,7 @@ impl Party {
     /// Checked opening mod 2^128 (both copies of the missing summand).
     fn open_checked_a2(&mut self, xs: &[A2]) -> (Vec<u128>, bool) {
         let (mut m0, mut m1) = (Vec::new(), Vec::new());
-        let was_poisoned = self.poisoned;
+        let was_poisoned = self.poisoned && self.test_cheat_copies == 0;
         let filler = was_poisoned && !cfg!(feature = "plant-no-poison");
         // After a disagreement, unpredictable words in place of summands
         // (`Party::poisoned`).
@@ -252,6 +253,9 @@ impl Party {
         }
         let au = self.mul_a2(&[alpha], &[u])[0];
         let (w, good_open) = self.open_checked_a2(&[au.sub(v)]);
+        if attack && let Some(probe) = self.test_mac_probe.as_mut() {
+            probe.push(w[0]); // TEST HOOK: the value of w the cheater reconstructs
+        }
         let passed = cfg!(feature = "plant-skip-shuffle-check") || (good_seed && good_open && w[0] == 0);
         self.agree(passed)?;
         for (out, vc) in cols.iter_mut().zip(vals) {

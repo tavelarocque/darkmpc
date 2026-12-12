@@ -43,11 +43,18 @@ fn splitmix(seed: u64) -> impl FnMut() -> u64 {
 struct View {
     message_lens: Vec<usize>,
     openings: Vec<Vec<u64>>,
+    sent: u64,
+    votes: Vec<u64>,
 }
 
 fn take_view(p: &mut Party) -> View {
     let t = p.net.transcript.take().unwrap();
-    View { message_lens: t.iter().map(Vec::len).collect(), openings: p.opened.take().unwrap() }
+    View {
+        message_lens: t.iter().map(Vec::len).collect(),
+        openings: p.opened.take().unwrap(),
+        sent: p.net.test_sent,
+        votes: std::mem::take(&mut p.net.test_votes),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -119,12 +126,12 @@ fn traffic_shape_is_independent_of_the_orders() {
 /// server sends filler of the original lengths, and nothing branches on a
 /// flag before an agreement round. So what every server receives in a
 /// cheating run must be a prefix of what it receives in an honest run, on a
-/// different batch of the same size. Party 1 deviates in four ways: a wrong
+/// different batch of the same size. Party 1 deviates in five ways: a wrong
 /// copy in the product check, a wrong copy and then zeros (the two attacks
 /// of tests/verify.rs in darkmpc-mpc), a wrong copy of a shuffle check's
 /// coin seed, a tampered shuffle, and a message one word short (whose
-/// receiver's own record shows the short message, so only the cheater's
-/// view is compared there).
+/// receiver, party 2, records the short message as it came, so its received
+/// lengths are not compared there).
 #[test]
 fn traffic_shape_after_a_deviation_is_a_prefix_of_the_honest_one() {
     type Cheat = fn(&mut Party);
@@ -143,18 +150,18 @@ fn traffic_shape_after_a_deviation_is_a_prefix_of_the_honest_one() {
                     cheat(p);
                 }
             });
-            for (i, (aborted, v)) in views.iter().enumerate() {
+            for (i, (outcome, v)) in views.iter().enumerate() {
                 if i != 1 {
-                    assert!(aborted, "{name}: honest server {i} did not abort");
-                }
-                if i != 1 && name.contains("short") {
-                    continue; // it received the short message itself
+                    assert_eq!(*outcome, Outcome::Aborted, "{name}: honest server {i} did not abort cleanly");
                 }
                 let h = &honest[i].message_lens;
-                assert!(
-                    v.message_lens.len() <= h.len() && v.message_lens[..] == h[..v.message_lens.len()],
-                    "{name}: server {i} received traffic that is not a prefix of an honest run's"
-                );
+                // Party 2 received the short message itself.
+                if !(i == 2 && name.contains("short")) {
+                    assert!(
+                        v.message_lens.len() <= h.len() && v.message_lens[..] == h[..v.message_lens.len()],
+                        "{name}: server {i} received traffic that is not a prefix of an honest run's"
+                    );
+                }
                 let lo: Vec<usize> = v.openings.iter().map(Vec::len).collect();
                 let ho: Vec<usize> = honest[i].openings.iter().map(Vec::len).collect();
                 assert!(lo.len() <= ho.len() && lo[..] == ho[..lo.len()], "{name}: server {i} opened differently");
@@ -163,18 +170,103 @@ fn traffic_shape_after_a_deviation_is_a_prefix_of_the_honest_one() {
     }
 }
 
-/// One malicious-mode run, possibly cheating, as set up by `setup`; returns whether each
-/// server aborted, and its view up to that point.
-fn run_with(batch: Batch, seed: u64, setup: impl Fn(&mut Party) + Sync) -> [(bool, View); 3] {
+/// A message of the wrong length at any point. Party 1 sends one message,
+/// spread over the whole run, a word short or a word long. Every receive
+/// fits the message to the length the protocol expects, so no honest server
+/// may panic, and what the cheater receives must still be a prefix of an
+/// honest run's traffic (docs/design/malicious.md, "A cheater learning
+/// secrets before the abort"). The honest servers must end alike, both
+/// finished or both aborted cleanly, with one exception: a vote cut short
+/// reads as "no" to the server that gets it, and the other honest server,
+/// which got a "yes", goes on, and finds its peers gone or, after the last
+/// vote, finishes (a selective abort). A long message is cut back to the
+/// honest one, so every server finishes. `plant-no-length-check` must make
+/// this test fail.
+#[test]
+fn a_message_of_the_wrong_length_anywhere_is_handled() {
+    for (batch, other) in [(Batch::One(S1_A), Batch::One(S1_B)), (Batch::Two(S2_A), Batch::Two(S2_B))] {
+        let honest = run(batch, true, 1);
+        let total = honest[1].sent;
+        assert!(total > 100, "party 1 sent only {total} messages");
+        // The cheater's honest run of `other` sends the same messages.
+        let votes: Vec<u64> = run(other, true, 2)[1].votes.iter().flat_map(|&v| [v, v + 1]).collect();
+        assert!(votes.len() >= 4, "too few votes recorded");
+        let points: Vec<u64> = (0..40)
+            .map(|i| i * total / 40)
+            .chain([total - 1])
+            // At least one vote, so the selective abort is exercised.
+            .chain(votes.iter().copied().filter(|&v| v % 2 == 0).take(1))
+            .collect();
+        for &k in &points {
+            for d in [-1i64, 1] {
+                let views = run_with(other, 2, move |p| {
+                    if p.id == 1 {
+                        p.net.test_resize_send = Some((k, d));
+                    }
+                });
+                let (o0, o2) = (views[0].0, views[2].0);
+                let what = format!("message {k} resized by {d}: honest servers ended {o0:?} and {o2:?}");
+                use Outcome::*;
+                match (o0, o2) {
+                    (Finished, Finished) | (Aborted, Aborted) => {}
+                    (Aborted, HungUp | Finished) | (HungUp | Finished, Aborted) if d < 0 && votes.contains(&k) => {}
+                    _ => panic!("{what}"),
+                }
+                if d > 0 {
+                    assert!(views.iter().all(|(o, _)| *o == Finished), "{what}: a long message must be cut back");
+                }
+                let (_, v) = &views[1];
+                let h = &honest[1].message_lens;
+                assert!(
+                    v.message_lens.len() <= h.len() && v.message_lens[..] == h[..v.message_lens.len()],
+                    "message {k} resized by {d}: the cheater received traffic that is not a prefix of an honest run's"
+                );
+            }
+        }
+    }
+}
+
+/// How a server's run ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    Finished,
+    /// It returned `Err(Abort)`.
+    Aborted,
+    /// It panicked because a peer had stopped (see `run_with`).
+    HungUp,
+}
+
+/// One malicious-mode run, possibly cheating, as set up by `setup`; returns
+/// how each server ended, and its view up to that point. Abort is selective
+/// inside a run: a cheater can make one honest server stop while the other
+/// waits for it. In-memory links then report the stopped peer by a panic
+/// ("peer hung up") where TLS links in `run` time out; that panic is
+/// reported as `HungUp`, for the caller to judge, and any other panic is
+/// passed on.
+fn run_with(batch: Batch, seed: u64, setup: impl Fn(&mut Party) + Sync) -> [(Outcome, View); 3] {
     let (malicious, validate) = (true, true);
+    let guarded = |p: &mut Party, f: &dyn Fn(&mut Party) -> bool| match std::panic::catch_unwind(
+        std::panic::AssertUnwindSafe(|| f(p)),
+    ) {
+        Ok(true) => Outcome::Aborted,
+        Ok(false) => Outcome::Finished,
+        Err(e) => {
+            let msg = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+            if msg.as_deref().is_some_and(|m| m.contains("peer hung up")) {
+                Outcome::HungUp
+            } else {
+                std::panic::resume_unwind(e)
+            }
+        }
+    };
     match batch {
         Batch::One(o) => {
             let views: [Vec<SharedOrder>; 3] = share_orders(o, BITS, splitmix(seed));
             let params = Params { symbol_bits: BITS, passes: 2, malicious, validate };
             run3(true, |p| {
                 setup(p);
-                let r = run_auction(p, &views[p.id], params);
-                (r.is_err(), take_view(p))
+                let outcome = guarded(p, &|p| run_auction(p, &views[p.id], params).is_err());
+                (outcome, take_view(p))
             })
         }
         Batch::Two(o) => {
@@ -182,8 +274,8 @@ fn run_with(batch: Batch, seed: u64, setup: impl Fn(&mut Party) + Sync) -> [(boo
             let params = Stage2Params { symbol_bits: BITS, malicious, validate };
             run3(true, |p| {
                 setup(p);
-                let r = run_stage2(p, &views[p.id], params);
-                (r.is_err(), take_view(p))
+                let outcome = guarded(p, &|p| run_stage2(p, &views[p.id], params).is_err());
+                (outcome, take_view(p))
             })
         }
     }
